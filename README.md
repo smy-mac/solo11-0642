@@ -6,11 +6,13 @@
 python3 -B -m terminal_update_stream encode recording.tur -o recording.tus
 python3 -B -m terminal_update_stream decode recording.tus -o restored.tur
 python3 -B -m terminal_update_stream verify recording.tus
+python3 -B -m terminal_update_stream reverse recording.tus -o reversed.tus
 python3 -B -m unittest discover -s tests
 python3 -B tools/verify_baseline.py --report-dir /tmp/tus-report
+python3 -B tools/verify_reverse.py --report-dir /tmp/tus-reverse-report
 ```
 
-输入可用 `-` 表示 stdin，EOF 才表示输入结束。stdin 连续 30 秒无数据且未收到 EOF 时，以 `input_idle` 终止。成功时 stdout 为 JSON，字段 `frames`、`final_screen_sha256`、`raw_sha256` 分别表示帧数、最终屏幕身份与规范原始录像的 SHA-256。失败退出码为 1，stderr 给出 JSON `error` 和适用的绝对字节 `offset`。命令行参数错误由 argparse 返回。
+输入可用 `-` 表示 stdin，EOF 才表示输入结束。stdin 连续 30 秒无数据且未收到 EOF 时，以 `input_idle` 终止。成功时 stdout 为 JSON，字段 `frames`、`final_screen_sha256`、`raw_sha256` 分别表示帧数、最终屏幕身份与规范原始录像的 SHA-256。失败退出码为 1，stderr 给出 JSON `error` 和适用的绝对字节 `offset`。命令行参数错误由 argparse 返回。`reverse` 额外在回执中给出源读取核算字段 `source_read_bytes`、`source_logical_bytes`、`source_read_requests`、`source_max_read_bytes`；其别名 `rewind`、`invert` 等价。
 
 ## v1 字节格式
 
@@ -59,6 +61,34 @@ with open('recording.tur', 'rb') as source, open('example.tus', 'wb') as dest:
 
 CLI 在调用者控制的本地目录对同目标合作进程使用非阻塞排他锁。拒绝符号链接、非普通目标和输入的同一文件。输入在转换期间须稳定。暂存通过同目录路径原子替换，私有目录内的所有权标记用于持锁识别残留。编码暂存经正式回放核验，解码暂存逐块读回核验帧数、身份、摘要和长度。暂存 fsync 后才替换并 fsync 父目录。替换前故障保持旧内容或缺席状态，可从稳定输入重跑。若替换后目录同步失败，报 `publication_uncertain`，现有目标可能已经可见。用 `verify` 检查 TUS1，或将 TUR1 重新编码后核对帧数和原始摘要。掉电后的持久性依赖本地文件系统正确实现硬链接、原子替换、文件同步及目录同步。
 
+## 倒序发布（reverse）
+
+复盘端从告警结束画面往前排查，需要一份播放器按文件顺序即可从头播放的倒序录像。`reverse` 子命令接收一份在转换期间保持稳定、可寻址的 TUS1 普通文件和目标路径：
+
+```sh
+python3 -B -m terminal_update_stream reverse recording.tus -o reversed.tus
+python3 -B -m terminal_update_stream verify reversed.tus
+python3 -B -m terminal_update_stream decode reversed.tus -o reversed.tur
+```
+
+语义与保证：
+
+- 源录像先经与 `verify` 完全相同的 `Decoder`/`pump` 路径核验到真实 EOF；格式错误类别与从源文件开头起算的零基字节偏移和 `verify` 逐字一致（例如仓库单帧黄金录像翻转最后一个字节最低位报 `tail_digest`、偏移 101；CRC 正确但命令越界的帧报与 `verify` 相同的类别和偏移）。
+- 源解码交付的快照为 `S_1..S_N`（每帧一份，不含协议初态），发布流按 `S_N..S_1` 各占一帧交付；字符、单元属性、光标 `(row,col)` 与当前画笔 `(fg,bg,flags)` 逐帧一致。重复画面仍各占一帧；零帧空录像保留源的 `rows,cols` 且输出仍为零帧 TUS1（解码得 8 字节 TUR1 头）。源可含任意合法 v1 命令组合（区域滚动、清除、空命令区、合法嵌套注释等）；注释是无状态项，倒序产物由确定性编码器按倒序快照重新规划命令，仍是标准 TUS1 并满足全部 v1 限额。
+- 发布前回读暂存文件并用 `Decoder` 逐帧比对解码画面与应交付序列（同时核对帧数、摘要、长度）；即使暂存文件本身是合法 TUS1，只要画面序列不一致就以 `readback` 拒绝发布，不执行替换。
+- 把倒序产物再次作为源执行 `reverse` 到另一目标，解码结果逐字节恢复源录像的规范 TUR1（`TUR1` 头加 `S_1..S_N` 快照体）。
+- 发布机制完全沿用既有命令：同目标非阻塞排他锁与 `target_busy`、同文件/符号链接/非普通目标拒绝（`target_is_input`/`target_type`）、同目录暂存与硬链接所有权标记、`TUS_TEST_BARRIER` 替换前屏障、fsync 后原子替换并 fsync 父目录。验收失败、写入失败或替换前进程被 SIGKILL 时，已有目标逐字节保留，原先缺席的目标继续缺席；残留暂存在下次运行时按所有权回收，纠正输入后可向同一目标重跑，播放器重新打开完整新录像。
+- 资源边界：转换只对源做一次顺序读取，每次读取请求至多 16 KiB，实际取到的源字节数等于源逻辑长度（回执 `source_read_bytes`，上限为逻辑长度三倍，预读/重复读取均计入该包装计数；待发布文件回读使用独立文件对象，单独核算）。除既有那一份待发布数据 inode（私有 `pending` 标记与同目录 `.tus-stage-<key>` 硬链接两个名字、外加零字节持久 `lock`）外，不创建任何存放源字节、快照或中间录像的临时数据文件，也不使用解除链接后仍打开的数据文件。进程内只随帧保留有界的逐帧规范快照体（每帧尺寸受 v1 几何上限约束，帧数至多 512），不积存整份源字节或整套展开网格。
+
 ## 测试与基线
 
-离线测试含固定黄金字节、独立矩阵解释器、损坏流及实际管道。故障测试启动真实 encode 和 decode 子进程，等待已同步暂存的有界发布屏障，验证同目标争用，向确切 PID 发 SIGKILL，再独立核验重跑结果。基线编译与测试在临时副本运行，每轮两个独立工作 PID，各处理稀疏、滚动和密集三组录像。预热一次、实测三次，计时从公共放行到最后一次解码发布完成。报告记录固定输入及切分计划、完整测试 stdout/stderr，以及独立逐帧验证。吞吐为实测轮次中位数，RSS 为 `wait4` 回收的六个实测 PID 的最大单进程峰值，Linux 以 KiB 读取，Darwin 以字节读取后换算。报告带执行环境记录，环境间的吞吐和 RSS 应分别解读。
+离线测试含固定黄金字节、独立矩阵解释器、损坏流及实际管道。故障测试启动真实 encode 和 decode 子进程，等待已同步暂存的有界发布屏障，验证同目标争用，向确切 PID 发 SIGKILL，再独立核验重跑结果。`tests/test_reverse.py` 为倒序命令增加同类覆盖：黄金单帧、含滚动/清除/空命令区/嵌套注释/重复帧的多帧流、空录像尺寸、CLI 与 `verify` 的错误类别和偏移对等、回读序列不符拒绝发布、写入失败保留目标、真实子进程屏障下 SIGKILL/争用/重跑，以及读取计量边界。
+
+`tools/verify_reverse.py` 是倒序功能的端到端离线回归（约 45 秒、80 项检查）：从基线提交 `a66f2ef` 用 `git archive` 提取冻结版包，先用冻结版 `encode` 制作两份计量源——`sparse` 种子 870391、`scroll` 种子 870392，保持 24 行 80 列与 `verify_baseline.generate` 的原有画面规则、仅把帧数延长到 192；随后在离线 2 CPU / 2048 MiB / 128 PID 的 cgroup 环境中，每种录像预热一次，再以全新进程和全新工作目录各运行三次 `reverse` 工作进程，记录从转换开始到发布返回的源读取字节数并取三次最大值（参考运行两份负载均为恰好等于源逻辑长度：sparse 21872 字节、scroll 27161 字节，比值 1.0，最大读取请求 16384）。每一轮都用冻结版 `verify`/`decode` 读取倒序产物，与独立解析构造的倒序 TUR1 逐字节比对，并执行二次倒序恢复源规范 TUR1；脚本还覆盖两类指定拒收、失败保留与重跑、文件卫生以及完整 `unittest discover -s tests`。报告写入 `--report-dir/report.json`（附 `report.sha256`），全部检查通过时退出码为 0。
+
+基线编译与测试在临时副本运行，每轮两个独立工作 PID，各处理稀疏、滚动和密集三组录像。预热一次、实测三次，计时从公共放行到最后一次解码发布完成。报告记录固定输入及切分计划、完整测试 stdout/stderr，以及独立逐帧验证。吞吐为实测轮次中位数，RSS 为 `wait4` 回收的六个实测 PID 的最大单进程峰值，Linux 以 KiB 读取，Darwin 以字节读取后换算。报告带执行环境记录，环境间的吞吐和 RSS 应分别解读。
+
+```sh
+python3 -B tools/verify_reverse.py --report-dir /tmp/tus-reverse-report
+python3 -B tools/verify_baseline.py --report-dir /tmp/tus-report
+```

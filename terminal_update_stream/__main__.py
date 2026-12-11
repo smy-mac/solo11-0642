@@ -7,6 +7,7 @@ import sys
 
 from . import Decoder, StreamError
 from .files import convert, open_input, pump, write_all
+from .reverse import convert_reverse
 
 
 def test_barrier():
@@ -20,19 +21,25 @@ def test_barrier():
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='terminal_update_stream')
     commands = parser.add_subparsers(dest='mode', required=True)
-    for mode in ('encode', 'decode', 'verify'):
-        command = commands.add_parser(mode)
+    for mode in ('encode', 'decode', 'verify', 'reverse'):
+        command = commands.add_parser(
+            mode, aliases=('rewind', 'invert') if mode == 'reverse' else (),
+            help='publish a TUS1 with decoded snapshots in reverse order' if mode == 'reverse' else None)
         command.add_argument('input')
         if mode != 'verify':
             command.add_argument('-o', '--output', required=True)
     args = parser.parse_args(argv)
+    mode = 'reverse' if args.mode in ('reverse', 'rewind', 'invert') else args.mode
     try:
         with open_input(args.input) as source:
-            if args.mode == 'verify':
+            if mode == 'verify':
                 result = pump(source, Decoder())
+            elif mode == 'reverse':
+                barrier = test_barrier if 'TUS_TEST_BARRIER' in os.environ else None
+                result = convert_reverse(source, args.output, before_replace=barrier)
             else:
                 barrier = test_barrier if 'TUS_TEST_BARRIER' in os.environ else None
-                result = convert(source, args.output, args.mode, before_replace=barrier)
+                result = convert(source, args.output, mode, before_replace=barrier)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, StreamError) as exc:

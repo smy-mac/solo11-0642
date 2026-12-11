@@ -12,6 +12,14 @@ from .protocol import BLOCK, StreamError, header
 from .stream import Decoder, Encoder, RawReader
 
 
+def __getattr__(name):
+    # Lazy re-export keeps reverse.py's `from .files import ...` cycle-free.
+    if name == 'convert_reverse':
+        from .reverse import convert_reverse
+        return convert_reverse
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
 def write_all(write, data):
     view = memoryview(data)
     while view:
