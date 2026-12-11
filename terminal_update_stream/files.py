@@ -10,6 +10,7 @@ import sys
 
 from .protocol import BLOCK, StreamError, header
 from .stream import Decoder, Encoder, RawReader
+from .export import Exporter, Rect
 
 
 def write_all(write, data):
@@ -135,9 +136,14 @@ def staging(target):
         os.close(lock)
 
 
-def convert(source, target, mode, *, sizes=None, before_replace=None):
+def convert(source, target, mode, *, sizes=None, before_replace=None, rect=None):
+    if mode == 'export':
+        if rect is None:
+            raise ValueError('export mode requires a Rect')
+        return export_convert(source, target, rect,
+                              sizes=sizes, before_replace=before_replace)
     if mode not in ('encode', 'decode'):
-        raise ValueError('expected encode or decode')
+        raise ValueError('expected encode, decode or export')
     target = Path(target)
     source_info = os.fstat(source.fileno())
     with staging(target) as (marker, stage):
@@ -162,6 +168,56 @@ def convert(source, target, mode, *, sizes=None, before_replace=None):
                 raise StreamError('readback_length')
             output.seek(0)
             check = Decoder() if mode == 'encode' else RawReader()
+            if pump(output, check) != result or check.offset != length:
+                raise StreamError('readback')
+            os.fsync(output.fileno())
+        if stat.S_ISREG(source_info.st_mode) and file_version(os.fstat(source.fileno())) != file_version(source_info):
+            raise StreamError('input_changed')
+        check_target(target, source_info)
+        parent = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if before_replace is not None:
+                before_replace()
+            os.replace(stage, target)
+            try:
+                os.fsync(parent)
+            except OSError as exc:
+                raise StreamError('publication_uncertain') from exc
+        finally:
+            os.close(parent)
+    return result
+
+
+def export_convert(source, target, rect, *, sizes=None, before_replace=None):
+    """Validate a source TUS1 and atomically publish its cropped window TUS1.
+
+    The source is pumped exactly once through an :class:`Exporter`; the staged
+    window stream is then re-read with a plain :class:`Decoder` and its summary
+    must match the receipt before the atomic replace.  All failure paths leave
+    an existing target byte-for-byte untouched and keep an absent target absent.
+    """
+    rect = Rect.coerce(rect)
+    target = Path(target)
+    source_info = os.fstat(source.fileno())
+    with staging(target) as (marker, stage):
+        check_target(target, source_info)
+        fd = os.open(marker, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w+b', buffering=0) as output:
+            os.link(marker, stage, follow_symlinks=False)
+            emitted = 0
+
+            def sink(data):
+                nonlocal emitted
+                write_all(output.write, data)
+                emitted += len(data)
+
+            session = Exporter(rect, sink)
+            result = pump(source, session, sizes)
+            length = emitted
+            if output.tell() != length:
+                raise StreamError('readback_length')
+            output.seek(0)
+            check = Decoder()
             if pump(output, check) != result or check.offset != length:
                 raise StreamError('readback')
             os.fsync(output.fileno())

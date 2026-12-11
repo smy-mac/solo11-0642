@@ -6,9 +6,29 @@
 python3 -B -m terminal_update_stream encode recording.tur -o recording.tus
 python3 -B -m terminal_update_stream decode recording.tus -o restored.tur
 python3 -B -m terminal_update_stream verify recording.tus
+python3 -B -m terminal_update_stream export recording.tus 3 19 16 40 -o window.tus
 python3 -B -m unittest discover -s tests
 python3 -B tools/verify_baseline.py --report-dir /tmp/tus-report
+python3 -B tools/verify_export.py --report-dir /tmp/tus-export-report
 ```
+
+`export` 把一份已通过 v1 校验的 TUS1 裁成只含共享矩形的标准 TUS1。矩形由零基起始行、起始列和正整数高度、宽度给出（上例为 `top=3,left=19,height=16,width=40`），必须完整落在源屏幕内；越界、空矩形或形状错误以 `rectangle` 拒绝（CLI 退出码 1，stderr 为 JSON）。矩形左上角成为输出屏幕原点；每份源快照对应一份输出快照，矩形内字符与 `fg,bg,flags` 原样保留。源光标在矩形内时保留相对坐标与当时画笔；在矩形外时输出光标固定为 `(0,0)`、画笔固定为 `(7,0,0)`。从窗外滚动进入窗口的字符按实际进入的那一帧裁出，自然可见。CLI 同时接受 `export INPUT TOP LEFT HEIGHT WIDTH -o OUT`、`export INPUT TOP,LEFT,HEIGHT,WIDTH -o OUT`、`export INPUT --rect TOP,LEFT,HEIGHT,WIDTH|TOP LEFT HEIGHT WIDTH -o OUT` 与 `--top/--left/--height/--width` 写法；`INPUT` 可为普通文件或 `-`（stdin）。成功回执与 `verify` 同构，`frames`、`final_screen_sha256`、`raw_sha256` 全部对应交付的窗口录像（`raw_sha256` 是窗口 `TUR1` 头加全部裁后快照体的 SHA-256）。
+
+导出会话复用 `Decoder` 解析整份源流：CRC、前屏身份、命令线序、v1 限额与真实 EOF 验收与 `verify` 完全一致，只写窗外的命令和 `EXT` 注释也照常校验；源格式错误给出与 `verify` 相同的错误类别和从源流头算起的零基字节偏移。输出帧由确定性的窗口规划器生成：除逐格补丁外，它按固定顺序尝试全部合法整窗滚动位移（`0<|delta|<height`，同长度取先列候选），因此相隔多帧的滚动日志可用一条 SCROLL 加新行 RUN 紧凑编码；相同裁后快照序列无论源的窗外内容、注释、帧内中间画面或命令表示如何，都产生逐字节相同的 TUS1。空录像输出带矩形尺寸、帧数为 0 的合法空流（流头加流尾共 77 字节量级，随尺寸不变）。导出只保留一个源网格、一个上一窗口屏幕和有界解析/帧缓冲，源只读一遍、每次读取请求不超过 16 KiB，不积存整条录像。
+
+发布沿用编码/解码命令的同一套本地协议：目标父目录内的 0700 私有目录与非阻塞排他锁、拒绝符号链接/非普通目标/输入同文件别名、同目标争用报 `target_busy`、同目录暂存与硬链接标记、产物经独立 `Decoder` 逐块读回核对帧数/身份/摘要/长度、暂存 fsync 后原子 `replace` 并 fsync 父目录；源拒收、写入失败或替换前进程被 SIGKILL 时旧目标逐字节保留、原本缺席仍缺席，替换后目录同步失败报 `publication_uncertain`。可用 Python API：
+
+```python
+from terminal_update_stream import Exporter, Rect
+from terminal_update_stream.export import export
+from terminal_update_stream.files import export_convert
+
+export('recording.tus', 'window.tus', Rect(3, 19, 16, 40))
+with open('recording.tus', 'rb') as source:
+    receipt = export_convert(source, 'window.tus', '3,19,16,40')
+```
+
+`tests/test_export.py` 随现有 `unittest discover -s tests` 执行，覆盖矩形/光标规则、单行单列与重复/空更新、空流、种子 870392 的 24 帧容量验收（独立裁后快照经冻结 `encode` 为 18,526 字节，本命令实际发布 3,887 字节且不超过 4,096）、冻结基线 `verify`/`decode` 互操作与全部 24 帧独立核对、等价源逐字节一致、任意短读切分、CRC 正确但窗外命令非法的帧、末摘要字节翻转、stdin、同文件别名、争用/SIGKILL 保留与重跑、目录同步失败。`tools/verify_export.py` 复现题述离线验收：预热一轮后换新进程与工作目录实测三轮，以已发布文件长度最大值判定，并逐轮用冻结读回与独立预期快照核对。
 
 输入可用 `-` 表示 stdin，EOF 才表示输入结束。stdin 连续 30 秒无数据且未收到 EOF 时，以 `input_idle` 终止。成功时 stdout 为 JSON，字段 `frames`、`final_screen_sha256`、`raw_sha256` 分别表示帧数、最终屏幕身份与规范原始录像的 SHA-256。失败退出码为 1，stderr 给出 JSON `error` 和适用的绝对字节 `offset`。命令行参数错误由 argparse 返回。
 
