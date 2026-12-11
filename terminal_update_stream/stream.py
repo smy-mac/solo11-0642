@@ -3,6 +3,7 @@ from hashlib import sha256
 from struct import pack
 from zlib import crc32
 
+from .compact import CompactState, plan_frame
 from .protocol import (
     BLANK, BLOCK, MAX_BYTES, MAX_FRAMES, MAX_PAYLOAD, Screen, StreamError,
     attr, execute, header, plan, text, u16, u32,
@@ -10,7 +11,10 @@ from .protocol import (
 
 
 class Session:
-    def __init__(self, receiver=None):
+    def __init__(self, receiver=None, *, encoding='default'):
+        if encoding not in ('default', 'compact'):
+            raise ValueError('expected default or compact encoding')
+        self._encoding = encoding
         self._busy = False
         self.reset(receiver)
 
@@ -34,6 +38,7 @@ class Session:
         self._parser = self._parse()
         self._need, self._eof_ok = next(self._parser)
         self._done = self._finished = False
+        self._compact = None
 
     def _start(self, magic):
         prefix = yield 4, False
@@ -244,6 +249,8 @@ class Encoder(RawReader):
     def _begin(self, rows, cols):
         self._reserve(8 + 69, 0)
         self._emit(header(b'TUS1', rows, cols))
+        if self._encoding == 'compact':
+            self._compact = CompactState()
 
     def _end(self):
         tail = b'E' + pack('<I', self.frames) + self._identity
@@ -252,6 +259,8 @@ class Encoder(RawReader):
 
     def _snapshot(self, screen, start):
         payload = plan(self.screen, screen)
+        if self._encoding == 'compact':
+            payload = plan_frame(self.screen, screen, payload, self._compact)
         if len(payload) > MAX_PAYLOAD:
             self._fail('payload_limit', start)
         self._reserve(45 + len(payload), start)

@@ -25,6 +25,9 @@ def main(argv=None):
         command.add_argument('input')
         if mode != 'verify':
             command.add_argument('-o', '--output', required=True)
+        if mode == 'encode':
+            command.add_argument('--compact', action='store_true',
+                                 help='smaller deterministic frames (same TUS1 format)')
     args = parser.parse_args(argv)
     try:
         with open_input(args.input) as source:
@@ -32,7 +35,9 @@ def main(argv=None):
                 result = pump(source, Decoder())
             else:
                 barrier = test_barrier if 'TUS_TEST_BARRIER' in os.environ else None
-                result = convert(source, args.output, args.mode, before_replace=barrier)
+                encoding = 'compact' if getattr(args, 'compact', False) else 'default'
+                result = convert(source, args.output, args.mode, before_replace=barrier,
+                                 encoding=encoding)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, StreamError) as exc:

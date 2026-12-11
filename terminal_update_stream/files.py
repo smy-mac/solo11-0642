@@ -135,7 +135,7 @@ def staging(target):
         os.close(lock)
 
 
-def convert(source, target, mode, *, sizes=None, before_replace=None):
+def convert(source, target, mode, *, sizes=None, before_replace=None, encoding='default'):
     if mode not in ('encode', 'decode'):
         raise ValueError('expected encode or decode')
     target = Path(target)
@@ -146,7 +146,7 @@ def convert(source, target, mode, *, sizes=None, before_replace=None):
         with os.fdopen(fd, 'w+b', buffering=0) as output:
             os.link(marker, stage, follow_symlinks=False)
             if mode == 'encode':
-                session = Encoder(lambda data: write_all(output.write, data))
+                session = Encoder(lambda data: write_all(output.write, data), encoding=encoding)
             else:
                 def snapshot(screen):
                     if output.tell() == 0:
