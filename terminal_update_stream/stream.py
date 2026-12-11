@@ -136,6 +136,9 @@ class Session:
 class Decoder(Session):
     """Receiver gets one immutable Screen per validated frame, synchronously."""
 
+    def _payload(self, payload, start):
+        """Validated-frame hook; a sink may decline a frame without delivering it."""
+
     def _parse(self):
         rows, cols = yield from self._start(b'TUS1')
         self._reserve(8, 0)
@@ -176,6 +179,7 @@ class Decoder(Session):
                 self._fail('crc', start + 41 + length)
             if before != self._identity:
                 self._fail('previous_screen', start + 5)
+            self._payload(payload, start)
             screen, totals = execute(self.screen, payload, start + 41, self.totals)
             # Size is exact before materializing the next raw snapshot.
             self._reserve(minimum + sum(char > '~' for char, _ in screen.cells), start)

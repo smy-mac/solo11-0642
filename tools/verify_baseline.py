@@ -282,7 +282,8 @@ def main():
             report['checks'].extend({'name': name, 'passed': True} for name in (
                 'offline compilation and all unit tests', 'golden bytes and independent matrix replay',
                 'invalid streams, bounds, EOF and session reset', 'short I/O and atomic publication',
-                'real encode and decode SIGKILL, lock contention, prior output and recovery'))
+                'real encode and decode SIGKILL, lock contention, prior output and recovery',
+                'sealed archive locate, damage locality and publication recovery'))
             for index in range(4):
                 folder = workspace / f'round-{index}'
                 folder.mkdir()

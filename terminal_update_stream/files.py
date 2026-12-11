@@ -180,3 +180,39 @@ def convert(source, target, mode, *, sizes=None, before_replace=None):
         finally:
             os.close(parent)
     return result
+
+
+def seal(source, target, *, sizes=None, before_replace=None):
+    """Validate a TUS1 stream to EOF and publish one sealed archive."""
+    from .archive import seal_screens, verify_archive
+    target = Path(target)
+    source_info = os.fstat(source.fileno())
+    with staging(target) as (marker, stage):
+        check_target(target, source_info)
+        fd = os.open(marker, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w+b', buffering=0) as output:
+            os.link(marker, stage, follow_symlinks=False)
+            session = seal_screens(output)
+            result = pump(source, session, sizes)
+            summary = session.finish_archive()
+            output.seek(0, os.SEEK_END)
+            if output.tell() != summary['archive_bytes']:
+                raise StreamError('readback_length')
+            output.flush()
+            verify_archive(stage, summary, session.identities)
+            os.fsync(output.fileno())
+        if stat.S_ISREG(source_info.st_mode) and file_version(os.fstat(source.fileno())) != file_version(source_info):
+            raise StreamError('input_changed')
+        check_target(target, source_info)
+        parent = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if before_replace is not None:
+                before_replace()
+            os.replace(stage, target)
+            try:
+                os.fsync(parent)
+            except OSError as exc:
+                raise StreamError('publication_uncertain') from exc
+        finally:
+            os.close(parent)
+    return result
