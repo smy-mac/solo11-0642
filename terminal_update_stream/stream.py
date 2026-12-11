@@ -19,6 +19,11 @@ class Session:
             self.error = StreamError(code, offset)
         raise StreamError(self.error.code, self.error.offset)
 
+    @property
+    def wanted(self):
+        """Bytes of the current field the parser still needs."""
+        return self._need - len(self._buffer)
+
     def reset(self, receiver=None):
         if self._busy:
             self._fail('reentry', self.offset)
